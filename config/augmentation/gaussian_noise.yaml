@@ -1,0 +1,4 @@
+# @package _global_
+waveform_augmentations:
+  - _target_: emg2qwerty.transforms.AdditiveGaussianNoise
+    snr_db: [20.0, 30.0]

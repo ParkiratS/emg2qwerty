@@ -6,7 +6,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import numpy as np
 import torch
@@ -155,6 +155,36 @@ class TemporalAlignmentJitter:
 
 
 @dataclass
+class AdditiveGaussianNoise:
+    """Add independent Gaussian noise scaled to each electrode's signal power."""
+
+    snr_db: tuple[float, float] = (20.0, 30.0)
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        waveform = tensor.movedim(0, -1)
+        noise = torch.randn_like(waveform)
+        snr = waveform.new_full(waveform.shape[:-1], np.random.uniform(*self.snr_db))
+        return torchaudio.functional.add_noise(waveform, noise, snr).movedim(-1, 0)
+
+
+@dataclass
+class SpeedPerturbation:
+    """Resample a full EMG window with one speed factor shared by all channels."""
+
+    sample_rate: int = 2000
+    factors: Sequence[float] = (0.95, 1.0, 1.05)
+
+    def __post_init__(self) -> None:
+        self.perturb = torchaudio.transforms.SpeedPerturbation(
+            orig_freq=self.sample_rate, factors=self.factors
+        )
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        waveform, _ = self.perturb(tensor.movedim(0, -1))
+        return waveform.movedim(-1, 0)
+
+
+@dataclass
 class LogSpectrogram:
     """Creates log10-scaled spectrogram from an EMG signal. In the case of
     multi-channeled signal, the channels are treated independently.
@@ -182,11 +212,42 @@ class LogSpectrogram:
             center=False,
         )
 
+    def _power_spectrogram(self, waveform: torch.Tensor) -> torch.Tensor:
+        return self.spectrogram(waveform)
+
     def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
         x = tensor.movedim(0, -1)  # (T, ..., C) -> (..., C, T)
-        spec = self.spectrogram(x)  # (..., C, freq, T)
+        spec = self._power_spectrogram(x)  # (..., C, freq, T)
         logspec = torch.log10(spec + 1e-6)  # (..., C, freq, T)
         return logspec.movedim(-1, 0)  # (T, ..., C, freq)
+
+
+@dataclass
+class LogFilterBankSpectrogram(LogSpectrogram):
+    """Pool FFT power into triangular bands on a mel or linear frequency scale."""
+
+    sample_rate: int = 2000
+    n_bands: int = 16
+    scale: Literal["mel", "linear"] = "mel"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        n_freqs = self.n_fft // 2 + 1
+        nyquist = self.sample_rate / 2
+        if self.scale == "mel":
+            self.filterbank = torchaudio.functional.melscale_fbanks(
+                n_freqs, 0.0, nyquist, self.n_bands, self.sample_rate
+            )
+        elif self.scale == "linear":
+            self.filterbank = torchaudio.functional.linear_fbanks(
+                n_freqs, 0.0, nyquist, self.n_bands, self.sample_rate
+            )
+        else:
+            raise ValueError(f"Unsupported filter bank scale: {self.scale}")
+
+    def _power_spectrogram(self, waveform: torch.Tensor) -> torch.Tensor:
+        power = super()._power_spectrogram(waveform)
+        return torch.einsum("...ft,fb->...bt", power, self.filterbank.to(power))
 
 
 @dataclass

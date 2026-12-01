@@ -1,0 +1,5 @@
+# @package _global_
+waveform_augmentations:
+  - _target_: emg2qwerty.transforms.SpeedPerturbation
+    sample_rate: 2000
+    factors: [0.95, 1.0, 1.05]

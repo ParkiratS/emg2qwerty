@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+  - log_spectrogram
+  - _self_
+
+logspec:
+  _target_: emg2qwerty.transforms.LogFilterBankSpectrogram
+  sample_rate: 2000
+  n_bands: 16
+  scale: mel
+
+module:
+  in_features: 256  # 16 electrodes per wrist * 16 frequency bands
+
+specaug:
+  freq_mask_param: 2  # Match the baseline's relative frequency mask width.

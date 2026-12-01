@@ -25,11 +25,16 @@ specaug:
   n_freq_masks: 2
   freq_mask_param: 4
 
+waveform_augmentations: []
+
 transforms:
   train:
     - ${to_tensor}
     - ${band_rotation}
     - ${temporal_jitter}
+    - _target_: emg2qwerty.transforms.Compose
+      _convert_: object
+      transforms: ${waveform_augmentations}
     - ${logspec}
     - ${specaug}
 

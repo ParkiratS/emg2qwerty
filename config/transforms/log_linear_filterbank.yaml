@@ -1,0 +1,7 @@
+# @package _global_
+defaults:
+  - log_mel_spectrogram
+  - _self_
+
+logspec:
+  scale: linear
