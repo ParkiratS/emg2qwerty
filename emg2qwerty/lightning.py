@@ -59,44 +59,46 @@ class WindowedEMGDataModule(pl.LightningDataModule):
         self.test_transform = test_transform
 
     def setup(self, stage: str | None = None) -> None:
-        self.train_dataset = ConcatDataset(
-            [
-                WindowedEMGDataset(
-                    hdf5_path,
-                    transform=self.train_transform,
-                    window_length=self.window_length,
-                    padding=self.padding,
-                    jitter=True,
-                )
-                for hdf5_path in self.train_sessions
-            ]
-        )
-        self.val_dataset = ConcatDataset(
-            [
-                WindowedEMGDataset(
-                    hdf5_path,
-                    transform=self.val_transform,
-                    window_length=self.window_length,
-                    padding=self.padding,
-                    jitter=False,
-                )
-                for hdf5_path in self.val_sessions
-            ]
-        )
-        self.test_dataset = ConcatDataset(
-            [
-                WindowedEMGDataset(
-                    hdf5_path,
-                    transform=self.test_transform,
-                    # Feed the entire session at once without windowing/padding
-                    # at test time for more realism
-                    window_length=None,
-                    padding=(0, 0),
-                    jitter=False,
-                )
-                for hdf5_path in self.test_sessions
-            ]
-        )
+        if stage in (None, "fit"):
+            self.train_dataset = ConcatDataset(
+                [
+                    WindowedEMGDataset(
+                        hdf5_path,
+                        transform=self.train_transform,
+                        window_length=self.window_length,
+                        padding=self.padding,
+                        jitter=True,
+                    )
+                    for hdf5_path in self.train_sessions
+                ]
+            )
+        if stage in (None, "fit", "validate"):
+            self.val_dataset = ConcatDataset(
+                [
+                    WindowedEMGDataset(
+                        hdf5_path,
+                        transform=self.val_transform,
+                        window_length=self.window_length,
+                        padding=self.padding,
+                        jitter=False,
+                    )
+                    for hdf5_path in self.val_sessions
+                ]
+            )
+        if stage in (None, "test"):
+            self.test_dataset = ConcatDataset(
+                [
+                    WindowedEMGDataset(
+                        hdf5_path,
+                        transform=self.test_transform,
+                        # Evaluate on the full session.
+                        window_length=None,
+                        padding=(0, 0),
+                        jitter=False,
+                    )
+                    for hdf5_path in self.test_sessions
+                ]
+            )
 
     def train_dataloader(self) -> DataLoader:
         return DataLoader(
@@ -106,7 +108,7 @@ class WindowedEMGDataModule(pl.LightningDataModule):
             num_workers=self.num_workers,
             collate_fn=WindowedEMGDataset.collate,
             pin_memory=True,
-            persistent_workers=True,
+            persistent_workers=self.num_workers > 0,
         )
 
     def val_dataloader(self) -> DataLoader:
@@ -117,7 +119,7 @@ class WindowedEMGDataModule(pl.LightningDataModule):
             num_workers=self.num_workers,
             collate_fn=WindowedEMGDataset.collate,
             pin_memory=True,
-            persistent_workers=True,
+            persistent_workers=self.num_workers > 0,
         )
 
     def test_dataloader(self) -> DataLoader:
@@ -132,7 +134,7 @@ class WindowedEMGDataModule(pl.LightningDataModule):
             num_workers=self.num_workers,
             collate_fn=WindowedEMGDataset.collate,
             pin_memory=True,
-            persistent_workers=True,
+            persistent_workers=self.num_workers > 0,
         )
 
 
