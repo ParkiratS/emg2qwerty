@@ -12,7 +12,7 @@ import numpy as np
 import pytorch_lightning as pl
 import torch
 from hydra.utils import instantiate
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from torch import nn
 from torch.utils.data import ConcatDataset, DataLoader
 from torchmetrics import MetricCollection
@@ -20,12 +20,11 @@ from torchmetrics import MetricCollection
 from emg2qwerty import utils
 from emg2qwerty.charset import charset
 from emg2qwerty.data import LabelData, WindowedEMGDataset
+from emg2qwerty.encoders.conformer import ConformerEncoder
+from emg2qwerty.encoders.tds import MultiBandRotationInvariantMLP
+from emg2qwerty.encoders.transformer import TransformerEncoder
 from emg2qwerty.metrics import CharacterErrorRates
-from emg2qwerty.modules import (
-    MultiBandRotationInvariantMLP,
-    SpectrogramNorm,
-    TDSConvEncoder,
-)
+from emg2qwerty.modules import SpectrogramNorm
 from emg2qwerty.transforms import Transform
 
 
@@ -137,24 +136,45 @@ class WindowedEMGDataModule(pl.LightningDataModule):
         )
 
 
-class TDSConvCTCModule(pl.LightningModule):
+class CTCModule(pl.LightningModule):
     NUM_BANDS: ClassVar[int] = 2
     ELECTRODE_CHANNELS: ClassVar[int] = 16
+    ATTENTION_CHUNK_SIZE: ClassVar[int] = 512
+    ATTENTION_CHUNK_CONTEXT: ClassVar[int] = 64
 
     def __init__(
         self,
         in_features: int,
         mlp_features: Sequence[int],
-        block_channels: Sequence[int],
-        kernel_width: int,
         optimizer: DictConfig,
         lr_scheduler: DictConfig,
         decoder: DictConfig,
+        encoder: DictConfig,
+        encoder_output_size: int | None = None,
     ) -> None:
         super().__init__()
-        self.save_hyperparameters()
+        hyperparameters = {
+            "in_features": in_features,
+            "mlp_features": list(mlp_features),
+            "optimizer": optimizer,
+            "lr_scheduler": lr_scheduler,
+            "decoder": decoder,
+            "encoder": encoder,
+            "encoder_output_size": encoder_output_size,
+        }
+        self.save_hyperparameters(
+            {
+                name: OmegaConf.to_container(value, resolve=True)
+                if OmegaConf.is_config(value)
+                else value
+                for name, value in hyperparameters.items()
+            }
+        )
 
         num_features = self.NUM_BANDS * mlp_features[-1]
+        output_size = (
+            num_features if encoder_output_size is None else encoder_output_size
+        )
 
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
@@ -169,13 +189,9 @@ class TDSConvCTCModule(pl.LightningModule):
             ),
             # (T, N, num_features)
             nn.Flatten(start_dim=2),
-            TDSConvEncoder(
-                num_features=num_features,
-                block_channels=block_channels,
-                kernel_width=kernel_width,
-            ),
+            instantiate(encoder, num_features),
             # (T, N, num_classes)
-            nn.Linear(num_features, charset().num_classes),
+            nn.Linear(output_size, charset().num_classes),
             nn.LogSoftmax(dim=-1),
         )
 
@@ -194,8 +210,47 @@ class TDSConvCTCModule(pl.LightningModule):
             }
         )
 
-    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        return self.model(inputs)
+    def forward(
+        self, inputs: torch.Tensor, input_lengths: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        encoder = self.model[3]
+        if not isinstance(encoder, (TransformerEncoder, ConformerEncoder)):
+            return self.model(inputs)
+
+        # Keep the layer indices used by existing checkpoints while passing lengths.
+        features = self.model[:3](inputs)
+        encoded = self._encode_attention(encoder, features, input_lengths)
+        return self.model[4:](encoded)
+
+    def _encode_attention(
+        self,
+        encoder: TransformerEncoder | ConformerEncoder,
+        features: torch.Tensor,
+        input_lengths: torch.Tensor | None,
+    ) -> torch.Tensor:
+        num_frames, batch_size, _ = features.shape
+        chunk_size = self.ATTENTION_CHUNK_SIZE
+        context = self.ATTENTION_CHUNK_CONTEXT
+        # Test batches contain one full session. Limit attention to overlapping
+        # chunks, then keep the center of each chunk for one session-wide decode.
+        if self.training or batch_size != 1 or num_frames <= chunk_size + 2 * context:
+            return encoder(features, input_lengths)
+
+        valid_frames = num_frames if input_lengths is None else int(input_lengths[0])
+        chunks = []
+        for start in range(0, valid_frames, chunk_size):
+            end = min(start + chunk_size, valid_frames)
+            context_start = max(start - context, 0)
+            context_end = min(end + context, valid_frames)
+            encoded = encoder(features[context_start:context_end])
+            chunks.append(encoded[start - context_start : end - context_start])
+
+        outputs = torch.cat(chunks, dim=0)
+        if valid_frames < num_frames:
+            outputs = nn.functional.pad(
+                outputs, (0, 0, 0, 0, 0, num_frames - valid_frames)
+            )
+        return outputs
 
     def _step(
         self, phase: str, batch: dict[str, torch.Tensor], *args, **kwargs
@@ -206,12 +261,9 @@ class TDSConvCTCModule(pl.LightningModule):
         target_lengths = batch["target_lengths"]
         N = len(input_lengths)  # batch_size
 
-        emissions = self.forward(inputs)
+        emissions = self.forward(inputs, input_lengths)
 
-        # Shrink input lengths by an amount equivalent to the conv encoder's
-        # temporal receptive field to compute output activation lengths for CTCLoss.
-        # NOTE: This assumes the encoder doesn't perform any temporal downsampling
-        # such as by striding.
+        # TDS removes a fixed number of frames. The other encoders preserve time.
         T_diff = inputs.shape[0] - emissions.shape[0]
         emission_lengths = input_lengths - T_diff
 
@@ -266,6 +318,34 @@ class TDSConvCTCModule(pl.LightningModule):
     def configure_optimizers(self) -> dict[str, Any]:
         return utils.instantiate_optimizer_and_scheduler(
             self.parameters(),
-            optimizer_config=self.hparams.optimizer,
-            lr_scheduler_config=self.hparams.lr_scheduler,
+            optimizer_config=OmegaConf.create(self.hparams.optimizer),
+            lr_scheduler_config=OmegaConf.create(self.hparams.lr_scheduler),
+        )
+
+
+class TDSConvCTCModule(CTCModule):
+    """Keep the original constructor for the TDS baseline and its checkpoints."""
+
+    def __init__(
+        self,
+        in_features: int,
+        mlp_features: Sequence[int],
+        block_channels: Sequence[int],
+        kernel_width: int,
+        optimizer: DictConfig,
+        lr_scheduler: DictConfig,
+        decoder: DictConfig,
+    ) -> None:
+        encoder = OmegaConf.create(
+            {
+                "_target_": "emg2qwerty.encoders.tds.TDSConvEncoder",
+                "block_channels": list(block_channels),
+                "kernel_width": kernel_width,
+            }
+        )
+        super().__init__(
+            in_features, mlp_features, optimizer, lr_scheduler, decoder, encoder
+        )
+        self.save_hyperparameters(
+            {"block_channels": list(block_channels), "kernel_width": kernel_width}
         )
