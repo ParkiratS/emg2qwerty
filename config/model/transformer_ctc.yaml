@@ -1,0 +1,9 @@
+# @package _global_
+module:
+  _target_: emg2qwerty.lightning.CTCModule
+  in_features: 528
+  mlp_features: [384]
+  encoder:
+    _target_: emg2qwerty.encoders.transformer.TransformerEncoder
+    num_heads: 1
+    num_layers: 1

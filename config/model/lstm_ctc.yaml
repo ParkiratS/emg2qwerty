@@ -1,0 +1,10 @@
+# @package _global_
+module:
+  _target_: emg2qwerty.lightning.CTCModule
+  in_features: 528
+  mlp_features: [384]
+  encoder_output_size: ${.encoder.hidden_size}
+  encoder:
+    _target_: emg2qwerty.encoders.lstm.LSTMEncoder
+    hidden_size: 768
+    num_layers: 1
