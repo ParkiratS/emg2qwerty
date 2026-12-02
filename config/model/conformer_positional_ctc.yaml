@@ -1,0 +1,8 @@
+# @package _global_
+defaults:
+  - conformer_ctc
+  - _self_
+
+module:
+  encoder:
+    use_positional_encoding: true

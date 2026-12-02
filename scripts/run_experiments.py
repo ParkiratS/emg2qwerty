@@ -19,6 +19,14 @@ EXPERIMENTS = {
     "linear-filterbank": ("model=lstm_ctc", "transforms=log_linear_filterbank"),
     "gaussian-noise": ("model=lstm_ctc", "augmentation=gaussian_noise"),
     "speed-perturbation": ("model=lstm_ctc", "augmentation=speed_perturbation"),
+    "tds-log-mel": ("model=tds_conv_ctc", "transforms=log_mel_spectrogram"),
+    "tds-linear-filterbank": (
+        "model=tds_conv_ctc",
+        "transforms=log_linear_filterbank",
+    ),
+    "tds-speed-perturbation": ("model=tds_conv_ctc", "augmentation=speed_perturbation"),
+    "transformer-positional": ("model=transformer_positional_ctc",),
+    "conformer-positional": ("model=conformer_positional_ctc",),
 }
 GROUPS = {
     "architectures": ("baseline", "lstm", "transformer", "conformer"),
@@ -28,6 +36,18 @@ GROUPS = {
         "linear-filterbank",
         "gaussian-noise",
         "speed-perturbation",
+    ),
+    "tds-ablations": (
+        "baseline",
+        "tds-log-mel",
+        "tds-linear-filterbank",
+        "tds-speed-perturbation",
+    ),
+    "attention-positional": (
+        "transformer",
+        "transformer-positional",
+        "conformer",
+        "conformer-positional",
     ),
     "all": tuple(EXPERIMENTS),
 }
