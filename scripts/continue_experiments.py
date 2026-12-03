@@ -1,4 +1,4 @@
-"""Continue the three non-TDS architecture runs from their last checkpoints."""
+"""Continue selected architecture runs from their last checkpoints."""
 
 import argparse
 import json
@@ -11,7 +11,8 @@ import torch
 from run_experiments import REPO_ROOT, launch
 
 
-MODELS = ("lstm", "transformer", "conformer")
+DEFAULT_MODELS = ("lstm", "transformer", "conformer")
+MODELS = (*DEFAULT_MODELS, "transformer-positional", "conformer-positional")
 MIN_LR = 1e-6
 
 
@@ -113,7 +114,7 @@ def main() -> int:
         parser.error("Use a separate output directory for the continuation")
 
     try:
-        for name in args.model or MODELS:
+        for name in args.model or DEFAULT_MODELS:
             continue_run(name, args)
     except subprocess.CalledProcessError as error:
         return error.returncode
